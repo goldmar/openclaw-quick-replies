@@ -38,7 +38,7 @@ Inspect the installed runtime and remove the temporary OpenClaw home afterward.
 1. Update `package.json`, `openclaw.plugin.json`, the lockfile, and `CHANGELOG.md` to the same version.
 2. Run the complete local checks and inspect `npm pack --json` contents.
 3. Merge to `main` with all required checks passing.
-4. Dispatch `.github/workflows/release.yml` with the exact version and `main` commit SHA.
+4. Dispatch `.github/workflows/release.yml` on `main` with the exact version and expected tip SHA. The workflow requires that SHA to match the dispatch commit.
 5. Approve the protected `release` environment.
 6. Verify npm, ClawHub, and the GitHub release resolve to the same commit and artifact digest.
 

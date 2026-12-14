@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       commit:
-        description: Full main commit SHA to release
+        description: Expected full SHA of main at dispatch
         required: true
         type: string
 
@@ -20,10 +20,12 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   CLAWHUB_CLI_VERSION: "0.23.1"
   PACKAGE_NAME: openclaw-quick-replies
+  RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
   verify:
     name: Verify release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -31,25 +33,17 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
       tarball: ${{ steps.pack.outputs.tarball }}
     steps:
-      - name: Validate commit input
+      - name: Confirm release source
         env:
-          COMMIT: ${{ inputs.commit }}
-        run: '[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]'
+          EXPECTED_COMMIT: ${{ inputs.commit }}
+        run: test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
 
-      - name: Checkout selected commit
+      - name: Checkout dispatch commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require selected commit on main
-        env:
-          COMMIT: ${{ inputs.commit }}
-        run: |
-          git fetch origin main
-          git merge-base --is-ancestor "$COMMIT" origin/main
-          test "$(git rev-parse HEAD)" = "$COMMIT"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@b0f76dfb45f55f8421693e4803ac7bb65143bd34 # v6
@@ -60,14 +54,14 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22.22.3
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Install and verify
         run: |
           pnpm install --frozen-lockfile
           pnpm verify
           pnpm proof:quick-replies:all
-          pnpm validate:release-metadata -- "${{ inputs.version }}"
+          pnpm validate:release-metadata -- "$RELEASE_VERSION"
           pnpm audit:prod
 
       - name: Run ClawHub inspector
@@ -102,9 +96,9 @@ jobs:
           pnpm dlx "clawhub@$CLAWHUB_CLI_VERSION" package publish . \
             --family code-plugin \
             --name "$PACKAGE_NAME" \
-            --version "${{ inputs.version }}" \
+            --version "$RELEASE_VERSION" \
             --source-repo "$GITHUB_REPOSITORY" \
-            --source-commit "${{ inputs.commit }}" \
+            --source-commit "${{ github.sha }}" \
             --dry-run --json
 
       - name: Upload verified artifact
@@ -124,16 +118,17 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Checkout selected commit
+      - name: Checkout dispatch commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Set up publishing Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
 
       - name: Download verified artifact
@@ -150,7 +145,7 @@ jobs:
 
       - name: Create or verify immutable tag
         env:
-          COMMIT: ${{ inputs.commit }}
+          COMMIT: ${{ github.sha }}
           TAG: v${{ inputs.version }}
         run: |
           existing="$(git ls-remote --tags origin "refs/tags/$TAG" | cut -f1)"
@@ -190,19 +185,19 @@ jobs:
           TARBALL: ${{ needs.verify.outputs.tarball }}
         run: |
           artifact="$GITHUB_WORKSPACE/artifact/$TARBALL"
-          if clawhub package verify "$artifact" --package "$PACKAGE_NAME" --version "${{ inputs.version }}" --json; then
+          if clawhub package verify "$artifact" --package "$PACKAGE_NAME" --version "$RELEASE_VERSION" --json; then
             echo "Matching ClawHub artifact already exists."
           else
             clawhub package publish "$artifact" \
               --family code-plugin \
               --name "$PACKAGE_NAME" \
-              --version "${{ inputs.version }}" \
+              --version "$RELEASE_VERSION" \
               --source-repo "$GITHUB_REPOSITORY" \
               --source-ref "v${{ inputs.version }}" \
-              --source-commit "${{ inputs.commit }}" \
+              --source-commit "${{ github.sha }}" \
               --manual-override-reason "GitHub Actions workflow_dispatch publish via CLAWHUB_TOKEN" \
               --json
-            clawhub package verify "$artifact" --package "$PACKAGE_NAME" --version "${{ inputs.version }}" --json
+            clawhub package verify "$artifact" --package "$PACKAGE_NAME" --version "$RELEASE_VERSION" --json
           fi
 
       - name: Remove ClawHub token config
@@ -229,7 +224,7 @@ jobs:
           TAG: v${{ inputs.version }}
           TARBALL: ${{ needs.verify.outputs.tarball }}
         run: |
-          awk '/^## ${{ inputs.version }}$/{found=1; next} found && /^## /{exit} found{print}' CHANGELOG.md > /tmp/release-notes.md
+          awk -v heading="## $RELEASE_VERSION" '$0 == heading {found=1; next} found && /^## /{exit} found{print}' CHANGELOG.md > /tmp/release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file /tmp/release-notes.md
             mkdir /tmp/release-existing
